@@ -1,0 +1,384 @@
+import java.time.LocalTime;
+import java.util.*;
+import java.util.concurrent.*;
+
+
+// --- Observer Pattern Interfaces ---
+
+interface Observer {
+    void update(boolean occupied);
+}
+
+interface OccupancySubject {
+    void addObserver(Observer o);
+    void removeObserver(Observer o);
+    void notifyObservers();
+}
+
+// --- Room Class (Observable Subject) ---
+
+class Room implements OccupancySubject {
+    private int roomNumber;
+    private int maxCapacity = 10;  // default
+    private int occupants = 0;
+    private boolean occupied = false;
+    private List<Observer> observers = new ArrayList<>();
+    private Booking booking = null;
+    private ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private ScheduledFuture<?> releaseTask = null;
+
+    public Room(int roomNumber) {
+        this.roomNumber = roomNumber;
+    }
+
+    public int getRoomNumber() { return roomNumber; }
+    public int getMaxCapacity() { return maxCapacity; }
+    public void setMaxCapacity(int capacity) { this.maxCapacity = capacity; }
+
+    public Booking getBooking() { return booking; }
+
+    public boolean isOccupied() { return occupied; }
+
+    // Book the room
+    public boolean book(LocalTime startTime, int durationMinutes) {
+        if (booking != null && booking.overlaps(startTime, durationMinutes)) {
+            return false;
+        }
+        booking = new Booking(startTime, durationMinutes);
+        return true;
+    }
+
+    // Cancel booking
+    public boolean cancelBooking() {
+        if (booking == null) return false;
+        booking = null;
+        return true;
+    }
+
+    // Add occupants, detect occupancy if >= 2 persons
+    public String addOccupants(int count) {
+        this.occupants = count;
+        boolean wasOccupied = occupied;
+        if (occupants >= 2) {
+            occupied = true;
+            notifyObservers();
+            cancelReleaseTask();
+            return "Room " + roomNumber + " is now occupied by " + occupants + " persons. AC and lights turned on.";
+        } else {
+            occupied = false;
+            notifyObservers();
+            scheduleReleaseBooking();
+            return occupants == 0 ?
+                "Room " + roomNumber + " is now unoccupied. AC and lights turned off." :
+                "Room " + roomNumber + " occupancy insufficient to mark as occupied.";
+        }
+    }
+
+    private void scheduleReleaseBooking() {
+        cancelReleaseTask();
+        if (booking != null) {
+            releaseTask = scheduler.schedule(() -> {
+                // Auto release booking if unoccupied for 5 minutes
+                if (!occupied) {
+                    booking = null;
+                    System.out.println("Booking for Room " + roomNumber + " released due to inactivity.");
+                }
+            }, 5, TimeUnit.MINUTES);
+        }
+    }
+
+    private void cancelReleaseTask() {
+        if (releaseTask != null && !releaseTask.isDone()) {
+            releaseTask.cancel(false);
+        }
+    }
+
+    // Observer pattern methods
+    public void addObserver(Observer o) { observers.add(o); }
+    public void removeObserver(Observer o) { observers.remove(o); }
+    public void notifyObservers() {
+        for (Observer o : observers) {
+            o.update(occupied);
+        }
+    }
+}
+
+// Booking helper class
+class Booking {
+    private LocalTime startTime;
+    private LocalTime endTime;
+
+    public Booking(LocalTime startTime, int durationMinutes) {
+        this.startTime = startTime;
+        this.endTime = startTime.plusMinutes(durationMinutes);
+    }
+
+    public boolean overlaps(LocalTime start, int duration) {
+        LocalTime end = start.plusMinutes(duration);
+        return !(end.isBefore(this.startTime) || start.isAfter(this.endTime));
+    }
+
+    @Override
+    public String toString() {
+        return "from " + startTime + " to " + endTime;
+    }
+}
+
+// --- Observer Implementations (Sensors & Controls) ---
+
+class Light implements Observer {
+    private int roomNumber;
+
+    public Light(int roomNumber) { this.roomNumber = roomNumber; }
+
+    @Override
+    public void update(boolean occupied) {
+        if (occupied)
+            System.out.println("Lights in Room " + roomNumber + " turned ON.");
+        else
+            System.out.println("Lights in Room " + roomNumber + " turned OFF.");
+    }
+}
+
+class AC implements Observer {
+    private int roomNumber;
+
+    public AC(int roomNumber) { this.roomNumber = roomNumber; }
+
+    @Override
+    public void update(boolean occupied) {
+        if (occupied)
+            System.out.println("AC in Room " + roomNumber + " turned ON.");
+        else
+            System.out.println("AC in Room " + roomNumber + " turned OFF.");
+    }
+}
+
+// --- Singleton Office class ---
+
+class Office {
+    private static Office instance;
+    private Map<Integer, Room> rooms = new HashMap<>();
+
+    private Office() {}
+
+    public static synchronized Office getInstance() {
+        if (instance == null)
+            instance = new Office();
+        return instance;
+    }
+
+    // Configure number of rooms
+    public void configureRooms(int count) {
+        rooms.clear();
+        for (int i = 1; i <= count; i++) {
+            Room room = new Room(i);
+            room.addObserver(new Light(i));
+            room.addObserver(new AC(i));
+            rooms.put(i, room);
+        }
+        System.out.println("Office configured with " + count + " meeting rooms:");
+        rooms.keySet().forEach(r -> System.out.print("Room " + r + ", "));
+        System.out.println();
+    }
+
+    public Room getRoom(int roomNumber) {
+        return rooms.get(roomNumber);
+    }
+
+    public Collection<Room> getAllRooms() {
+        return rooms.values();
+    }
+}
+
+// --- Command Pattern ---
+
+interface Command {
+    void execute();
+}
+
+class BookRoomCommand implements Command {
+    private Office office = Office.getInstance();
+    private int roomNumber;
+    private LocalTime startTime;
+    private int duration;
+
+    public BookRoomCommand(int roomNumber, String startTimeStr, int duration) {
+        this.roomNumber = roomNumber;
+        this.startTime = LocalTime.parse(startTimeStr);
+        this.duration = duration;
+    }
+
+    @Override
+    public void execute() {
+        Room room = office.getRoom(roomNumber);
+        if (room == null) {
+            System.out.println("Room " + roomNumber + " does not exist.");
+            return;
+        }
+        if (room.book(startTime, duration)) {
+            System.out.println("Room " + roomNumber + " booked from " + startTime + " for " + duration + " minutes.");
+        } else {
+            System.out.println("Room " + roomNumber + " is already booked during this time. Cannot book.");
+        }
+    }
+}
+
+class CancelBookingCommand implements Command {
+    private Office office = Office.getInstance();
+    private int roomNumber;
+
+    public CancelBookingCommand(int roomNumber) {
+        this.roomNumber = roomNumber;
+    }
+
+    @Override
+    public void execute() {
+        Room room = office.getRoom(roomNumber);
+        if (room == null) {
+            System.out.println("Room " + roomNumber + " does not exist.");
+            return;
+        }
+        if (room.cancelBooking()) {
+            System.out.println("Booking for Room " + roomNumber + " cancelled successfully.");
+        } else {
+            System.out.println("Room " + roomNumber + " is not booked. Cannot cancel booking.");
+        }
+    }
+}
+
+class AddOccupantCommand implements Command {
+    private Office office = Office.getInstance();
+    private int roomNumber;
+    private int occupantCount;
+
+    public AddOccupantCommand(int roomNumber, int occupantCount) {
+        this.roomNumber = roomNumber;
+        this.occupantCount = occupantCount;
+    }
+
+    @Override
+    public void execute() {
+        Room room = office.getRoom(roomNumber);
+        if (room == null) {
+            System.out.println("Room " + roomNumber + " does not exist.");
+            return;
+        }
+        System.out.println(room.addOccupants(occupantCount));
+    }
+}
+
+// Command Invoker
+class CommandInvoker {
+    private Queue<Command> commandQueue = new LinkedList<>();
+
+    public void submit(Command command) {
+        commandQueue.offer(command);
+        command.execute();
+    }
+}
+
+// --- Main Application ---
+
+public class SmartOfficeApp {
+
+    private static Office office = Office.getInstance();
+    private static CommandInvoker invoker = new CommandInvoker();
+    private static Scanner scanner = new Scanner(System.in);
+
+    private static void printHelp() {
+        System.out.println("Commands:");
+        System.out.println("Config room count <number>");
+        System.out.println("Config room max capacity <room_number> <capacity>");
+        System.out.println("Block room <room_number> <HH:mm> <duration_in_minutes>");
+        System.out.println("Cancel room <room_number>");
+        System.out.println("Add occupant <room_number> <count>");
+        System.out.println("Exit");
+    }
+
+    public static void main(String[] args) {
+        System.out.println("Welcome to Smart Office Facility");
+        printHelp();
+
+        while (true) {
+            System.out.print("> ");
+            String input = scanner.nextLine();
+            if (input == null || input.trim().equalsIgnoreCase("exit")) break;
+
+            try {
+                processInput(input.trim());
+            } catch (Exception e) {
+                System.out.println("Invalid command or error: " + e.getMessage());
+            }
+        }
+
+        System.out.println("Exiting Smart Office Facility");
+    }
+
+    private static void processInput(String input) {
+        String[] tokens = input.split("\\s+");
+
+        if (tokens.length < 3) {
+            System.out.println("Invalid command format.");
+            return;
+        }
+
+        switch (tokens[0].toLowerCase()) {
+            case "config":
+                if ("room".equalsIgnoreCase(tokens[1])) {
+                    if ("count".equalsIgnoreCase(tokens[2])) {
+                        int count = Integer.parseInt(tokens[3]);
+                        office.configureRooms(count);
+                    } else if ("max".equalsIgnoreCase(tokens[2]) && "capacity".equalsIgnoreCase(tokens[3])) {
+                        int roomNumber = Integer.parseInt(tokens[4]);
+                        int capacity = Integer.parseInt(tokens[5]);
+                        Room room = office.getRoom(roomNumber);
+                        if (room != null) {
+                            room.setMaxCapacity(capacity);
+                            System.out.println("Room " + roomNumber + " maximum capacity set to " + capacity + ".");
+                        } else {
+                            System.out.println("Room " + roomNumber + " does not exist.");
+                        }
+                    } else {
+                        System.out.println("Unknown config command.");
+                    }
+                } else {
+                    System.out.println("Unknown config target.");
+                }
+                break;
+
+            case "block":
+                if ("room".equalsIgnoreCase(tokens[1])) {
+                    int roomNumber = Integer.parseInt(tokens[2]);
+                    String startTime = tokens[3];
+                    int duration = Integer.parseInt(tokens[4]);
+                    invoker.submit(new BookRoomCommand(roomNumber, startTime, duration));
+                } else {
+                    System.out.println("Unknown block command.");
+                }
+                break;
+
+            case "cancel":
+                if ("room".equalsIgnoreCase(tokens[1])) {
+                    int roomNumber = Integer.parseInt(tokens[2]);
+                    invoker.submit(new CancelBookingCommand(roomNumber));
+                } else {
+                    System.out.println("Unknown cancel command.");
+                }
+                break;
+
+            case "add":
+                if ("occupant".equalsIgnoreCase(tokens[1])) {
+                    int roomNumber = Integer.parseInt(tokens[2]);
+                    int count = Integer.parseInt(tokens[3]);
+                    invoker.submit(new AddOccupantCommand(roomNumber, count));
+                } else {
+                    System.out.println("Unknown add command.");
+                }
+                break;
+
+            default:
+                System.out.println("Unknown command.");
+        }
+    }
+}
